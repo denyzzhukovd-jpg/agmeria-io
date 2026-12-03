@@ -1,0 +1,757 @@
+
+<!DOCTYPE html>
+<html lang="pl">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Agmeria.io</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;overflow:hidden;background:#101820;color:white;font-family:Arial,sans-serif}
+canvas{display:block}
+#menu{
+ position:fixed;inset:0;display:flex;flex-direction:column;
+ align-items:center;justify-content:center;
+ background:radial-gradient(#263b50,#101820);z-index:5
+}
+h1{font-size:58px;color:#55c8ff;margin:0 0 25px;text-shadow:0 0 20px #168dcc}
+input,select,button{padding:13px 18px;margin:7px;border:0;border-radius:8px;font-size:17px}
+button{background:#159bd3;color:white;font-weight:bold;cursor:pointer}
+button:hover{background:#0878ad}
+#hud{position:fixed;top:12px;left:12px;background:#0009;padding:12px;border-radius:8px;pointer-events:none;line-height:1.6}
+#back{position:fixed;top:12px;right:12px;z-index:3}
+</style>
+</head>
+<body>
+
+<div id="menu">
+<h1>Agmeria.io</h1>
+<input id="nickname" maxlength="16" placeholder="Twój nick" value="Player">
+<select id="mode">
+<option value="classic">Classic</option>
+<option value="unlimited">Unlimited Mass</option>
+</select>
+<button onclick="startGame()">PLAY</button>
+</div>
+
+<div id="hud" style="display:none">
+Nick: <span id="nickHud"></span><br>
+Mass: <span id="massHud">100</span><br>
+Kulki: <span id="cellsHud">1</span><br>
+Money: <span id="moneyHud">0</span><br>
+Coins: <span id="coinsHud">0</span><br>
+<small>SPACE = split | Klik / W = strzelaj</small>
+</div>
+
+<button id="back" onclick="backToMenu()" style="display:none">MENU</button>
+<canvas id="game"></canvas>
+
+<script>
+const canvas=document.getElementById("game");
+const ctx=canvas.getContext("2d");
+
+function resize(){
+ canvas.width=innerWidth;
+ canvas.height=innerHeight;
+}
+addEventListener("resize",resize);
+resize();
+
+const WORLD=4000;
+const FOOD_VALUE=40;
+
+let running=false;
+let nickname="Player";
+let mode="classic";
+let money=0;
+let coins=0;
+
+let foods=[];
+let viruses=[];
+let gold=[];
+let cells=[];
+let bullets=[];
+let droppedCoins=[];
+
+let mouse={x:innerWidth/2,y:innerHeight/2};
+let lastSplit=0;
+let lastTime=0;
+
+function radiusFromMass(mass){
+ return Math.sqrt(mass)*3.2;
+}
+
+function makeCell(x,y,mass){
+ return {
+  x,y,mass,
+  radius:radiusFromMass(mass),
+  vx:0,vy:0,
+  mergeReady:0,
+  mergeChance:0,
+  color:"#39a9ff",
+  anim:1,
+  animTime:0,
+  merging:false
+ };
+}
+
+function randomPosition(){
+ return {
+  x:Math.random()*WORLD-WORLD/2,
+  y:Math.random()*WORLD-WORLD/2
+ };
+}
+
+function createWorld(){
+ foods=[];
+ viruses=[];
+ gold=[];
+ bullets=[];
+ droppedCoins=[];
+
+ for(let i=0;i<500;i++){
+  const p=randomPosition();
+  foods.push({
+   ...p,r:5,
+   color:["#ffdb4d","#ff7b7b","#7bff91","#d28bff"][i%4]
+  });
+ }
+
+ for(let i=0;i<35;i++){
+  const p=randomPosition();
+  viruses.push({...p,r:55});
+ }
+
+ // Dokładnie 4 Gold Blocki - po jednym w każdym rogu
+ const margin=130;
+ const positions=[
+  {x:-WORLD/2+margin,y:-WORLD/2+margin},
+  {x: WORLD/2-margin,y:-WORLD/2+margin},
+  {x:-WORLD/2+margin,y: WORLD/2-margin},
+  {x: WORLD/2-margin,y: WORLD/2-margin}
+ ];
+
+ for(const p of positions){
+  gold.push({...p,r:40,hits:0});
+ }
+}
+
+function startGame(){
+ nickname=document.getElementById("nickname").value.trim()||"Player";
+ mode=document.getElementById("mode").value;
+
+ money=0;
+ coins=0;
+ cells=[makeCell(0,0,100)];
+
+ createWorld();
+
+ document.getElementById("menu").style.display="none";
+ document.getElementById("hud").style.display="block";
+ document.getElementById("back").style.display="block";
+ document.getElementById("nickHud").textContent=nickname;
+
+ running=true;
+ lastTime=performance.now();
+ requestAnimationFrame(loop);
+}
+
+function backToMenu(){
+ running=false;
+ document.getElementById("menu").style.display="flex";
+ document.getElementById("hud").style.display="none";
+ document.getElementById("back").style.display="none";
+}
+
+function totalMass(){
+ return cells.reduce((sum,c)=>sum+c.mass,0);
+}
+
+function camera(){
+ if(!cells.length)return {x:0,y:0};
+ let x=0,y=0;
+ for(const c of cells){x+=c.x;y+=c.y;}
+ return {x:x/cells.length,y:y/cells.length};
+}
+
+function distance(a,b){
+ return Math.hypot(a.x-b.x,a.y-b.y);
+}
+
+function clampCell(c){
+ c.x=Math.max(-WORLD/2+c.radius,Math.min(WORLD/2-c.radius,c.x));
+ c.y=Math.max(-WORLD/2+c.radius,Math.min(WORLD/2-c.radius,c.y));
+}
+
+// Kolizja kulki z Gold Blockiem
+function resolveGoldCollision(c,g){
+ const left=g.x-g.r;
+ const right=g.x+g.r;
+ const top=g.y-g.r;
+ const bottom=g.y+g.r;
+
+ const closestX=Math.max(left,Math.min(c.x,right));
+ const closestY=Math.max(top,Math.min(c.y,bottom));
+
+ let dx=c.x-closestX;
+ let dy=c.y-closestY;
+ let dist=Math.hypot(dx,dy);
+
+ if(dist<c.radius){
+  if(dist===0){
+   const choices=[
+    {d:Math.abs(c.x-left),x:-1,y:0},
+    {d:Math.abs(right-c.x),x:1,y:0},
+    {d:Math.abs(c.y-top),x:0,y:-1},
+    {d:Math.abs(bottom-c.y),x:0,y:1}
+   ];
+   choices.sort((a,b)=>a.d-b.d);
+   dx=choices[0].x;
+   dy=choices[0].y;
+   dist=1;
+  }
+
+  const push=c.radius-dist;
+  c.x+=(dx/dist)*push;
+  c.y+=(dy/dist)*push;
+  clampCell(c);
+ }
+}
+
+// SPLIT
+function splitCell(cell){
+ if(cells.length>=16 || cell.mass<80)return;
+
+ const dx=mouse.x-canvas.width/2;
+ const dy=mouse.y-canvas.height/2;
+ const len=Math.hypot(dx,dy)||1;
+ const nx=dx/len;
+ const ny=dy/len;
+
+ const newMass=cell.mass/2;
+ cell.mass=newMass;
+ cell.radius=radiusFromMass(newMass);
+
+ // Animacja starej kulki
+ cell.anim=0.65;
+ cell.animTime=performance.now();
+
+ const newCell=makeCell(
+  cell.x+nx*cell.radius*1.5,
+  cell.y+ny*cell.radius*1.5,
+  newMass
+ );
+
+ newCell.vx=nx*13;
+ newCell.vy=ny*13;
+ newCell.mergeReady=performance.now()+4000;
+ newCell.anim=0.35;
+ newCell.animTime=performance.now();
+
+ cell.mergeReady=performance.now()+4000;
+ cells.push(newCell);
+}
+
+function splitAll(){
+ const now=performance.now();
+ if(now-lastSplit<250)return;
+ lastSplit=now;
+ [...cells].forEach(c=>splitCell(c));
+}
+
+addEventListener("keydown",e=>{
+ if(e.code==="Space" && running){
+  e.preventDefault();
+  splitAll();
+ }
+ if(e.key.toLowerCase()==="w" && running){
+  shoot();
+ }
+});
+
+canvas.addEventListener("mousedown",()=>{
+ if(running)shoot();
+});
+
+canvas.addEventListener("mousemove",e=>{
+ mouse.x=e.clientX;
+ mouse.y=e.clientY;
+});
+
+// STRZELANIE
+function shoot(){
+ for(const c of cells){
+  if(c.mass<=30)continue;
+
+  const dx=mouse.x-canvas.width/2;
+  const dy=mouse.y-canvas.height/2;
+  const len=Math.hypot(dx,dy)||1;
+  const nx=dx/len;
+  const ny=dy/len;
+
+  c.mass-=10;
+  c.radius=radiusFromMass(c.mass);
+
+  bullets.push({
+   x:c.x+nx*(c.radius+8),
+   y:c.y+ny*(c.radius+8),
+   vx:nx*13,
+   vy:ny*13,
+   r:9,
+   life:90
+  });
+ }
+}
+
+// Coin wylatujący z Gold Blocka
+function spawnCoin(g){
+ const angle=Math.random()*Math.PI*2;
+ droppedCoins.push({
+  x:g.x,
+  y:g.y,
+  vx:Math.cos(angle)*5,
+  vy:Math.sin(angle)*5-3,
+  r:13,
+  life:1000,
+  born:performance.now(),
+  anim:0
+ });
+}
+
+function updateCoins(dt){
+ const now=performance.now();
+ const cam=camera();
+
+ for(let i=droppedCoins.length-1;i>=0;i--){
+  const coin=droppedCoins[i];
+
+  // Wylot i podskok
+  coin.x+=coin.vx*dt;
+  coin.y+=coin.vy*dt;
+  coin.vx*=Math.pow(0.97,dt);
+  coin.vy+=0.12*dt;
+  coin.life-=dt;
+
+  coin.anim=Math.min(1,coin.anim+0.08*dt);
+
+  // Zbieranie Coinów przez dowolną kulkę
+  let collected=false;
+
+  for(const c of cells){
+   if(distance(c,coin)<c.radius+coin.r+5){
+    coins++;
+    droppedCoins.splice(i,1);
+    collected=true;
+    break;
+   }
+  }
+
+  if(!collected && coin.life<=0){
+   droppedCoins.splice(i,1);
+  }
+ }
+}
+
+// VIRUS
+function burstCell(cell){
+ const index=cells.indexOf(cell);
+ if(index===-1)return;
+
+ cells.splice(index,1);
+
+ const pieces=Math.min(8,Math.max(2,Math.floor(cell.mass/100)));
+ const pieceMass=cell.mass/pieces;
+
+ for(let i=0;i<pieces;i++){
+  const angle=(Math.PI*2/pieces)*i;
+
+  const newCell=makeCell(
+   cell.x+Math.cos(angle)*cell.radius,
+   cell.y+Math.sin(angle)*cell.radius,
+   pieceMass
+  );
+
+  newCell.vx=Math.cos(angle)*15;
+  newCell.vy=Math.sin(angle)*15;
+  newCell.mergeReady=performance.now()+4000;
+  newCell.anim=0.3;
+  newCell.animTime=performance.now();
+
+  cells.push(newCell);
+ }
+}
+
+function updateCells(dt){
+ const now=performance.now();
+ const cam=camera();
+
+ const targetX=cam.x+(mouse.x-canvas.width/2);
+ const targetY=cam.y+(mouse.y-canvas.height/2);
+
+ for(const c of [...cells]){
+  c.radius=radiusFromMass(c.mass);
+
+  let dx=targetX-c.x;
+  let dy=targetY-c.y;
+  let len=Math.hypot(dx,dy)||1;
+
+  let moveX=dx/len;
+  let moveY=dy/len;
+
+  let pushX=0;
+  let pushY=0;
+
+  for(const other of cells){
+   if(other===c)continue;
+
+   const ox=c.x-other.x;
+   const oy=c.y-other.y;
+   const d=Math.hypot(ox,oy)||1;
+   const minDist=c.radius+other.radius+12;
+
+   if(d<minDist){
+    const force=(minDist-d)/minDist;
+    pushX+=(ox/d)*force*2.5;
+    pushY+=(oy/d)*force*2.5;
+   }
+  }
+
+  moveX+=pushX;
+  moveY+=pushY;
+  len=Math.hypot(moveX,moveY)||1;
+  moveX/=len;
+  moveY/=len;
+
+  const speed=Math.max(1.5,7-c.radius/35);
+  c.x+=moveX*speed*dt;
+  c.y+=moveY*speed*dt;
+
+  c.x+=c.vx*dt;
+  c.y+=c.vy*dt;
+  c.vx*=Math.pow(0.88,dt);
+  c.vy*=Math.pow(0.88,dt);
+
+  clampCell(c);
+
+  // Gold Block hitbox
+  for(const g of gold){
+   resolveGoldCollision(c,g);
+  }
+
+  // Jedzenie daje 40 massy
+  for(let i=foods.length-1;i>=0;i--){
+   const f=foods[i];
+
+   if(distance(c,f)<c.radius+f.r){
+    c.mass+=FOOD_VALUE;
+    c.radius=radiusFromMass(c.mass);
+    foods.splice(i,1);
+
+    const p=randomPosition();
+    foods.push({...p,r:5,color:["#ffdb4d","#ff7b7b","#7bff91","#d28bff"][Math.floor(Math.random()*4)]});
+   }
+  }
+
+  // Virusy
+  for(const v of viruses){
+   if(distance(c,v)<c.radius+v.r && c.radius>v.r*1.05){
+    burstCell(c);
+    break;
+   }
+  }
+
+  // Animacja wejścia po splicie
+  if(c.anim<1){
+   c.anim=Math.min(1,c.anim+0.09*dt);
+  }
+ }
+
+ // Odsuwanie kulek od siebie
+ for(let i=0;i<cells.length;i++){
+  for(let j=i+1;j<cells.length;j++){
+   const a=cells[i];
+   const b=cells[j];
+
+   const dx=b.x-a.x;
+   const dy=b.y-a.y;
+   const dist=Math.hypot(dx,dy)||1;
+   const minDist=a.radius+b.radius+5;
+
+   if(dist<minDist){
+    const push=(minDist-dist)/2;
+    const nx=dx/dist;
+    const ny=dy/dist;
+
+    a.x-=nx*push;
+    a.y-=ny*push;
+    b.x+=nx*push;
+    b.y+=ny*push;
+
+    clampCell(a);
+    clampCell(b);
+   }
+  }
+ }
+
+ // Łączenie z animacją
+ for(let i=0;i<cells.length;i++){
+  for(let j=i+1;j<cells.length;j++){
+   const a=cells[i];
+   const b=cells[j];
+
+   if(now<a.mergeReady || now<b.mergeReady)continue;
+
+   if(!a.mergeChance)a.mergeChance=now;
+   if(!b.mergeChance)b.mergeChance=now;
+
+   if(now-a.mergeChance>=1000 && now-b.mergeChance>=1000){
+    a.mergeChance=now;
+    b.mergeChance=now;
+
+    if(Math.random()<0.5 && distance(a,b)<a.radius+b.radius+25){
+     // Animacja przyciągania
+     a.merging=true;
+     a.mergeAnim=0;
+     a.mergeTarget={x:b.x,y:b.y};
+
+     a.mass+=b.mass;
+     a.radius=radiusFromMass(a.mass);
+     a.anim=0.35;
+
+     cells.splice(j,1);
+     j--;
+    }
+   }
+  }
+ }
+}
+
+// POCISKI I GOLD BLOCKI
+function updateBullets(dt){
+ for(let i=bullets.length-1;i>=0;i--){
+  const b=bullets[i];
+
+  b.x+=b.vx*dt;
+  b.y+=b.vy*dt;
+
+  // Pocisk zwalnia
+  b.vx*=Math.pow(0.965,dt);
+  b.vy*=Math.pow(0.965,dt);
+  b.life-=dt;
+
+  let removed=false;
+
+  for(const g of gold){
+   const closestX=Math.max(g.x-g.r,Math.min(b.x,g.x+g.r));
+   const closestY=Math.max(g.y-g.r,Math.min(b.y,g.y+g.r));
+   const dx=b.x-closestX;
+   const dy=b.y-closestY;
+
+   if(dx*dx+dy*dy<b.r*b.r){
+    g.hits++;
+    bullets.splice(i,1);
+    removed=true;
+
+    // Co 5 trafień wypada jeden Coin
+    if(g.hits>=5){
+     g.hits=0;
+     spawnCoin(g);
+    }
+
+    break;
+   }
+  }
+
+  if(!removed && b.life<=0){
+   bullets.splice(i,1);
+  }
+ }
+}
+
+function drawGrid(cam){
+ const size=80;
+ ctx.strokeStyle="#263746";
+ ctx.lineWidth=1;
+
+ const startX=Math.floor((cam.x-canvas.width/2)/size)*size;
+ const endX=cam.x+canvas.width/2;
+ const startY=Math.floor((cam.y-canvas.height/2)/size)*size;
+ const endY=cam.y+canvas.height/2;
+
+ for(let x=startX;x<endX;x+=size){
+  const sx=x-cam.x+canvas.width/2;
+  ctx.beginPath();
+  ctx.moveTo(sx,0);
+  ctx.lineTo(sx,canvas.height);
+  ctx.stroke();
+ }
+
+ for(let y=startY;y<endY;y+=size){
+  const sy=y-cam.y+canvas.height/2;
+  ctx.beginPath();
+  ctx.moveTo(0,sy);
+  ctx.lineTo(canvas.width,sy);
+  ctx.stroke();
+ }
+
+ // Granica mapy
+ ctx.strokeStyle="#ff5555";
+ ctx.lineWidth=8;
+ ctx.strokeRect(
+  -WORLD/2-cam.x+canvas.width/2,
+  -WORLD/2-cam.y+canvas.height/2,
+  WORLD,WORLD
+ );
+}
+
+function draw(){
+ const cam=camera();
+
+ ctx.clearRect(0,0,canvas.width,canvas.height);
+ ctx.fillStyle="#101820";
+ ctx.fillRect(0,0,canvas.width,canvas.height);
+
+ drawGrid(cam);
+
+ function screenPos(obj){
+  return {
+   x:obj.x-cam.x+canvas.width/2,
+   y:obj.y-cam.y+canvas.height/2
+  };
+ }
+
+ // Jedzenie
+ for(const f of foods){
+  const p=screenPos(f);
+  ctx.beginPath();
+  ctx.arc(p.x,p.y,f.r,0,Math.PI*2);
+  ctx.fillStyle=f.color;
+  ctx.fill();
+ }
+
+ // Virusy
+ for(const v of viruses){
+  const p=screenPos(v);
+
+  ctx.beginPath();
+  for(let i=0;i<40;i++){
+   const a=i/40*Math.PI*2;
+   const r=i%2===0?v.r:v.r*0.85;
+   const x=p.x+Math.cos(a)*r;
+   const y=p.y+Math.sin(a)*r;
+   if(i===0)ctx.moveTo(x,y);
+   else ctx.lineTo(x,y);
+  }
+
+  ctx.closePath();
+  ctx.fillStyle="#38d66b";
+  ctx.fill();
+  ctx.strokeStyle="#159c48";
+  ctx.lineWidth=4;
+  ctx.stroke();
+ }
+
+ // Gold Blocki - nigdy nie znikają
+ for(const g of gold){
+  const p=screenPos(g);
+
+  ctx.fillStyle="#e5ae25";
+  ctx.fillRect(p.x-g.r,p.y-g.r,g.r*2,g.r*2);
+
+  ctx.strokeStyle="#fff0a0";
+  ctx.lineWidth=4;
+  ctx.strokeRect(p.x-g.r,p.y-g.r,g.r*2,g.r*2);
+
+  ctx.fillStyle="#352300";
+  ctx.font="bold 17px Arial";
+  ctx.textAlign="center";
+  ctx.fillText(g.hits+"/5",p.x,p.y+6);
+ }
+
+ // Wypadające Coiny
+ for(const coin of droppedCoins){
+  const p=screenPos(coin);
+  const pulse=1+Math.sin(performance.now()/100)*0.12;
+
+  ctx.save();
+  ctx.translate(p.x,p.y);
+  ctx.scale(pulse,pulse);
+
+  ctx.beginPath();
+  ctx.arc(0,0,coin.r,0,Math.PI*2);
+  ctx.fillStyle="#ffd42a";
+  ctx.fill();
+
+  ctx.strokeStyle="#fff3a0";
+  ctx.lineWidth=3;
+  ctx.stroke();
+
+  ctx.fillStyle="#805400";
+  ctx.font="bold 15px Arial";
+  ctx.textAlign="center";
+  ctx.textBaseline="middle";
+  ctx.fillText("$",0,1);
+  ctx.restore();
+ }
+
+ // Wyrzucona masa
+ for(const b of bullets){
+  const p=screenPos(b);
+  ctx.beginPath();
+  ctx.arc(p.x,p.y,b.r,0,Math.PI*2);
+  ctx.fillStyle="#e9f4ff";
+  ctx.fill();
+  ctx.strokeStyle="#a9d9ff";
+  ctx.lineWidth=2;
+  ctx.stroke();
+ }
+
+ // Gracz
+ for(const c of cells){
+  const p=screenPos(c);
+  const scale=0.65+0.35*c.anim;
+
+  ctx.save();
+  ctx.translate(p.x,p.y);
+  ctx.scale(scale,scale);
+
+  ctx.beginPath();
+  ctx.arc(0,0,c.radius,0,Math.PI*2);
+  ctx.fillStyle=c.color;
+  ctx.fill();
+
+  ctx.lineWidth=4;
+  ctx.strokeStyle="#1678bd";
+  ctx.stroke();
+
+  ctx.fillStyle="white";
+  ctx.font="bold 16px Arial";
+  ctx.textAlign="center";
+  ctx.textBaseline="middle";
+  ctx.fillText(nickname,0,0);
+
+  ctx.restore();
+ }
+
+ document.getElementById("massHud").textContent=Math.floor(totalMass());
+ document.getElementById("cellsHud").textContent=cells.length;
+ document.getElementById("moneyHud").textContent=money;
+ document.getElementById("coinsHud").textContent=coins;
+}
+
+function loop(now){
+ if(!running)return;
+
+ const dt=Math.min((now-lastTime)/16.67,2);
+ lastTime=now;
+
+ updateCells(dt);
+ updateBullets(dt);
+ updateCoins(dt);
+ draw();
+
+ requestAnimationFrame(loop);
+}
+</script>
+</body>
+</html>
