@@ -4,7 +4,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>Agmeria.io</title>
+<title>Agmeria.io — Version 1.1</title>
 <style>
 *{box-sizing:border-box}
 body{margin:0;overflow:hidden;background:#101820;color:white;font-family:Arial,sans-serif}
@@ -14,7 +14,14 @@ canvas{display:block}
  align-items:center;justify-content:center;
  background:radial-gradient(#263b50,#101820);z-index:5
 }
-h1{font-size:58px;color:#55c8ff;margin:0 0 25px;text-shadow:0 0 20px #168dcc}
+h1{font-size:58px;color:#55c8ff;margin:0 0 4px;text-shadow:0 0 20px #168dcc}
+#version{color:#9edfff;font-size:13px;letter-spacing:3px;margin:0 0 20px;font-weight:bold}
+#menu select,#menu input{width:min(300px,85vw)}
+#leaderboard{margin-top:16px;background:#07111dcc;border:1px solid #31516a;border-radius:10px;padding:12px 18px;width:min(330px,88vw);text-align:left}
+#leaderboard h2{font-size:16px;color:#ffd65a;margin:0 0 8px;text-align:center}
+#leaderboard ol{margin:0;padding-left:25px;font-size:13px;line-height:1.7}
+#leaderboard small{display:block;color:#9bb2c4;text-align:center;margin-top:6px}
+#menuNote{font-size:11px;color:#9bb2c4;margin-top:7px}
 input,select,button{padding:13px 18px;margin:7px;border:0;border-radius:8px;font-size:17px}
 button{background:#159bd3;color:white;font-weight:bold;cursor:pointer}
 button:hover{background:#0878ad}
@@ -26,12 +33,29 @@ button:hover{background:#0878ad}
 
 <div id="menu">
 <h1>Agmeria.io</h1>
+<div id="version">VERSION 1.1</div>
 <input id="nickname" maxlength="16" placeholder="Twój nick" value="Player">
 <select id="mode">
 <option value="classic">Classic</option>
 <option value="unlimited">Unlimited Mass</option>
+<option value="mega">Mega Food</option>
+<option value="speed">Speed Mode</option>
+</select>
+<select id="skin">
+<option value="#39a9ff">Skin: Ocean Blue</option>
+<option value="#ff5c8a">Skin: Pink</option>
+<option value="#7bff91">Skin: Lime</option>
+<option value="#b58cff">Skin: Purple</option>
+<option value="#ffd34e">Skin: Gold</option>
+<option value="#f2f5f7">Skin: Snow</option>
 </select>
 <button onclick="startGame()">PLAY</button>
+<div id="leaderboard">
+<h2>🏆 LOCAL LEADERBOARD</h2>
+<ol id="leaderboardList"><li>Play a game to set a score!</li></ol>
+<small>Scores are saved on this device only</small>
+</div>
+<div id="menuNote">SPACE = split · Click / W = shoot</div>
 </div>
 
 <div id="hud" style="display:none">
@@ -59,12 +83,14 @@ resize();
 
 const WORLD=4000;
 const FOOD_VALUE=40;
+const SKINS=["#39a9ff","#ff5c8a","#7bff91","#b58cff","#ffd34e","#f2f5f7"];
 
 let running=false;
 let nickname="Player";
 let mode="classic";
 let money=0;
 let coins=0;
+let playerColor="#39a9ff";
 
 let foods=[];
 let viruses=[];
@@ -88,7 +114,7 @@ function makeCell(x,y,mass){
   vx:0,vy:0,
   mergeReady:0,
   mergeChance:0,
-  color:"#39a9ff",
+  color:playerColor,
   anim:1,
   animTime:0,
   merging:false
@@ -139,6 +165,7 @@ function createWorld(){
 function startGame(){
  nickname=document.getElementById("nickname").value.trim()||"Player";
  mode=document.getElementById("mode").value;
+ playerColor=document.getElementById("skin").value;
 
  money=0;
  coins=0;
@@ -156,7 +183,39 @@ function startGame(){
  requestAnimationFrame(loop);
 }
 
+function saveLocalScore(){
+ const score=Math.floor(totalMass());
+ let scores=[];
+ try{scores=JSON.parse(localStorage.getItem("agmeriaScores")||"[]");}catch(e){scores=[];}
+ scores.push({name:nickname,score});
+ scores.sort((a,b)=>b.score-a.score);
+ scores=scores.slice(0,5);
+ try{localStorage.setItem("agmeriaScores",JSON.stringify(scores));}catch(e){}
+ renderLeaderboard();
+}
+
+function renderLeaderboard(){
+ const list=document.getElementById("leaderboardList");
+ if(!list)return;
+ let scores=[];
+ try{scores=JSON.parse(localStorage.getItem("agmeriaScores")||"[]");}catch(e){scores=[];}
+ list.innerHTML="";
+ if(!scores.length){
+  const li=document.createElement("li");
+  li.textContent="Play a game to set a score!";
+  list.appendChild(li);
+  return;
+ }
+ scores.forEach(entry=>{
+  const li=document.createElement("li");
+  li.textContent=entry.name+" — "+entry.score+" mass";
+  list.appendChild(li);
+ });
+}
+renderLeaderboard();
+
 function backToMenu(){
+ if(running)saveLocalScore();
  running=false;
  document.getElementById("menu").style.display="flex";
  document.getElementById("hud").style.display="none";
@@ -289,7 +348,7 @@ function shoot(){
   const nx=dx/len;
   const ny=dy/len;
 
-  c.mass-=10;
+  if(mode!=="unlimited")c.mass-=10;
   c.radius=radiusFromMass(c.mass);
 
   bullets.push({
@@ -422,7 +481,8 @@ function updateCells(dt){
   moveX/=len;
   moveY/=len;
 
-  const speed=Math.max(1.5,7-c.radius/35);
+  const modeBoost=mode==="speed"?1.45:1;
+   const speed=Math.max(1.5,7-c.radius/35)*modeBoost;
   c.x+=moveX*speed*dt;
   c.y+=moveY*speed*dt;
 
@@ -443,7 +503,7 @@ function updateCells(dt){
    const f=foods[i];
 
    if(distance(c,f)<c.radius+f.r){
-    c.mass+=FOOD_VALUE;
+    c.mass+=(mode==="mega"?100:FOOD_VALUE);
     c.radius=radiusFromMass(c.mass);
     foods.splice(i,1);
 
@@ -709,7 +769,9 @@ function draw(){
  // Gracz
  for(const c of cells){
   const p=screenPos(c);
-  const scale=0.65+0.35*c.anim;
+  const entrance=0.65+0.35*c.anim;
+   const pulse=1+Math.sin(performance.now()/240+c.x*0.002)*0.018;
+   const scale=entrance*pulse;
 
   ctx.save();
   ctx.translate(p.x,p.y);
